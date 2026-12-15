@@ -51,7 +51,11 @@ enum GlassRender {
         switch color.colorSpaceID {
         case 2, 6: return (c[0], c[0], c[0], c.count > 1 ? c[1] : 1)
         case 3: return (c[0], c[1], c[2], c[3])
-        default:
+        case 5:
+            // extended linear sRGB: encode, then convert as sRGB
+            let p = convert((toGamma(c[0]), toGamma(c[1]), toGamma(c[2])), srgbToP3)
+            return (p.0, p.1, p.2, c[3])
+        default: // 1 sRGB, 4 extended sRGB (same curve, mirrored below 0)
             let p = convert((c[0], c[1], c[2]), srgbToP3)
             return (p.0, p.1, p.2, c[3])
         }

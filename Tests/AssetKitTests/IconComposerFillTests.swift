@@ -141,4 +141,73 @@ struct IconComposerFillTests {
             body: NamedGradientBody(stopColorNames: ["AppIcon_Assets/Color-2"]))
         #expect(ours.map { String(format: "%02x", $0) }.joined() == apple)
     }
+
+    // MARK: - Icon Composer color spaces (actool 27.2, Xcode 27B52)
+
+    @Test("Icon Composer colors in every color space it writes")
+    func colorSpaces() {
+        // Components are kept as written, rounded to 3 decimals, in their own space.
+        #expect(C.parseColor("srgb:0.12549,0.25098,0.37647,1.00000")
+            == C.IconColor(colorSpaceID: 1, components: [0.125, 0.251, 0.376, 1]))
+        #expect(C.parseColor("display-p3:0.90000,0.10000,0.10000,0.50000") == Self.halfRed)
+        #expect(C.parseColor("extended-srgb:0.00000,0.47843,1.00000,1.00000")
+            == C.IconColor(colorSpaceID: 4, components: [0, 0.478, 1, 1]))
+        #expect(C.parseColor("extended-srgb:1.20000,-0.10000,0.50000,1.00000")
+            == C.IconColor(colorSpaceID: 4, components: [1.2, -0.1, 0.5, 1]))
+        #expect(C.parseColor("extended-linear-srgb:0.50000,0.25000,0.12500,1.00000")
+            == C.IconColor(colorSpaceID: 5, components: [0.5, 0.25, 0.125, 1]))
+        #expect(C.parseColor("extended-gray:1.00000,1.00000") == C.white)
+        #expect(C.parseColor("gray:0.75000,0.50000") == C.IconColor(colorSpaceID: 2, components: [0.75, 0.5]))
+        // Not a color: an unknown space, a wrong component count, a bad number.
+        #expect(C.parseColor("cmyk:0.10000,0.20000,0.30000,0.40000") == nil)
+        #expect(C.parseColor("extended-srgb:0.00000,0.47843,1.00000") == nil)
+        #expect(C.parseColor("extended-gray:1.00000,1.00000,1.00000") == nil)
+        #expect(C.parseColor("srgb:0.1,x,0.3,1") == nil)
+    }
+
+    /// Fixtures/IconFill/ExtendedSRGB.icon: Icon Composer's default color
+    /// picker writes extended-srgb. actool 27.2 compiles its automatic
+    /// gradient as a one-stop gradient whose stop is an extended-srgb COLR
+    /// (code 4) of the written components, and the dark layer fill as an
+    /// extended-srgb white; the home-screen PNG shows the blue background.
+    /// An unread extended-srgb color fell back to system-light: a white icon.
+    @Test("An extended-srgb automatic-gradient background compiles as actool 27.2")
+    func extendedSRGBBackground() throws {
+        let fixtures = Bundle.module.url(forResource: "IconFill", withExtension: nil, subdirectory: "Fixtures")!
+        let result = try C.compile(input: .init(
+            name: "AppIcon", directory: fixtures.appendingPathComponent("ExtendedSRGB.icon"), idioms: ["iphone"]))
+        var gradients: [UInt16: (name: String, stops: [String])] = [:]
+        var colors: [String: ColorBody] = [:]
+        var light: IconImageStackBody?
+        for rendition in result.renditions {
+            switch rendition.body {
+            case .namedGradient(let body):
+                gradients[UInt16(FacetKeys.nameHash(rendition.name) & 0xFFFF)] = (rendition.name, body.stopColorNames)
+            case .color(let body): colors[rendition.name] = body
+            case .iconImageStack(let body) where rendition.appearance == .light: light = body
+            default: break
+            }
+        }
+        #expect(!gradients.values.contains { $0.name.hasSuffix("/system-light") })
+        let stack = try #require(light)
+        let background = try #require(stack.children.first)
+        #expect(background.part == 247)
+        let gradient = try #require(gradients[background.identifier])
+        #expect(gradient.stops.count == 1)
+        let stopName = try #require(gradient.stops.first)
+        let stop = try #require(colors[stopName])
+        #expect(stop.colorSpaceID == 4)
+        #expect(stop.components == [0, 0.478, 1, 1].map { Double(Float($0)) })
+        #expect(colors.values.contains { $0.colorSpaceID == 4 && $0.components == [1, 1, 1, 1] })
+
+        // The 120 px home-screen icon: blue where the background shows (left
+        // edge, middle row; the circle covers the center), not white or gray.
+        let png = try #require(result.appIconBundle.looseFiles.first { $0.name == "AppIcon60x60@2x.png" })
+        let image = try C.decodePNG(png.data)
+        #expect(image.width == 120)
+        let edge = image.pixels[60 * image.width + 10]
+        #expect(edge.a == 255)
+        #expect(edge.b > 200 && edge.r < 100 && Int(edge.b) - Int(edge.g) > 40,
+                "background pixel \(edge.r),\(edge.g),\(edge.b) is not blue")
+    }
 }

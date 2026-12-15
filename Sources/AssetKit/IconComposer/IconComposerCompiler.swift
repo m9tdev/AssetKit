@@ -41,7 +41,8 @@ public enum IconComposerCompiler {
 
     /// An Icon Composer color: COLR color-space code + components.
     struct IconColor: Hashable {
-        /// 1 sRGB, 2 gray gamma 22, 3 Display P3, 6 extended gray.
+        /// 1 sRGB, 2 gray gamma 22, 3 Display P3, 4 extended sRGB,
+        /// 5 extended linear sRGB, 6 extended gray.
         var colorSpaceID: UInt8
         var components: [Double]
     }
@@ -168,23 +169,41 @@ public enum IconComposerCompiler {
     /// color components (no conversion — colors are stored in their own
     /// space, exactly as the oracle shows: a display-p3 stop stays a p3
     /// COLR rendition).
+    ///
+    /// The COLR codes are the colorset ones (srgb 1, gray-gamma-22 2,
+    /// display-p3 3, extended-srgb 4, extended-linear-srgb 5, extended-gray
+    /// 6). Icon Composer writes extended-srgb for colors picked in its
+    /// default sRGB picker; actool 27.2 stores those as code 4 with the
+    /// components as written (oracle: an automatic-gradient fill of
+    /// "extended-srgb:0.00000,0.47843,1.00000,1.00000" compiles to an
+    /// extended-srgb COLR of 0, 0.478, 1, 1). Gray spaces take white and
+    /// alpha, or four components of which the first and last are used.
     static func parseColor(_ string: String) -> IconColor? {
         let parts = string.split(separator: ":", maxSplits: 1)
         guard parts.count == 2 else { return nil }
-        let values = parts[1].split(separator: ",")
+        let fields = parts[1].split(separator: ",", omittingEmptySubsequences: false)
+        let values = fields
             .compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
             .map { ($0 * 1000).rounded() / 1000 }
-        guard values.count == 4 else { return nil }
-        switch parts[0] {
-        case "srgb":
-            return IconColor(colorSpaceID: 1, components: values)
-        case "display-p3":
-            return IconColor(colorSpaceID: 3, components: values)
-        case "gray":
-            return IconColor(colorSpaceID: 2, components: [values[0], values[3]])
-        default:
-            return nil
+        guard values.count == fields.count else { return nil }
+        let rgb: UInt8? = switch parts[0] {
+        case "srgb": 1
+        case "display-p3": 3
+        case "extended-srgb": 4
+        case "extended-linear-srgb": 5
+        default: nil
         }
+        if let rgb {
+            guard values.count == 4 else { return nil }
+            return IconColor(colorSpaceID: rgb, components: values)
+        }
+        let gray: UInt8? = switch parts[0] {
+        case "gray", "gray-gamma-22": 2
+        case "extended-gray": 6
+        default: nil
+        }
+        guard let gray, values.count == 2 || values.count == 4 else { return nil }
+        return IconColor(colorSpaceID: gray, components: [values[0], values[values.count - 1]])
     }
 
     /// Preset fills, decoded from the oracle's Named Gradient + Color
