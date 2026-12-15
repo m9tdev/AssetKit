@@ -182,6 +182,7 @@ public struct XCAssetCompiler: Sendable {
         renditions.append(contentsOf: SymbolRenderer.renditions(for: preparedSymbols))
 
         var appIconBundle: AppIconBundle?
+        var iconWarnings: [CompileWarning] = []
         if let iconComposer {
             // Icon Composer .icon source: the layered rendition set plus the
             // loose home-screen PNGs and partial plist.
@@ -190,6 +191,7 @@ public struct XCAssetCompiler: Sendable {
             let compiled = try IconComposerCompiler.compile(input: iconComposer)
             renditions.append(contentsOf: compiled.renditions)
             appIconBundle = compiled.appIconBundle
+            iconWarnings += compiled.warnings
         } else if let appIcon = loaded.appIcon(named: appIconName) {
             let plist = try AppIconPlistEmitter.emit(appIcon)
             renditions.append(contentsOf: try ImageRenderer.appIconRenditions(for: appIcon, files: plist.iconFiles))
@@ -245,6 +247,7 @@ public struct XCAssetCompiler: Sendable {
             let compiled = try IconComposerCompiler.compile(input: alternate)
             renditions.append(contentsOf: compiled.renditions)
             alternates.append(alternate.name)
+            iconWarnings += compiled.warnings
         }
         appIconBundle?.alternateIconNames = alternates.sorted()
 
@@ -264,6 +267,6 @@ public struct XCAssetCompiler: Sendable {
 
         return CompileResult(
             carData: car.data, renditionCount: renditions.count, appIconBundle: appIconBundle,
-            warnings: car.warnings)
+            warnings: iconWarnings + car.warnings)
     }
 }

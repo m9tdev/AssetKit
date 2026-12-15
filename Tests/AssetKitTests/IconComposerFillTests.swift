@@ -162,7 +162,61 @@ struct IconComposerFillTests {
         #expect(C.parseColor("cmyk:0.10000,0.20000,0.30000,0.40000") == nil)
         #expect(C.parseColor("extended-srgb:0.00000,0.47843,1.00000") == nil)
         #expect(C.parseColor("extended-gray:1.00000,1.00000,1.00000") == nil)
-        #expect(C.parseColor("srgb:0.1,x,0.3,1") == nil)
+        #expect(C.parseColor("srgb:0.1,x,0.3,1,1") == nil)
+    }
+
+    /// The flat home-screen render: an extended linear sRGB color is the
+    /// sRGB color it encodes to (linear 0.214 is sRGB 0.5), not its raw values.
+    @Test("An extended-linear-srgb background renders as its sRGB encoding")
+    func extendedLinearRender() throws {
+        func center(_ fill: String) throws -> [UInt8] {
+            let m = try C.parseModel(["groups": [], "fill": ["solid": fill]])
+            let pixels = C.render(model: m, images: [:], appearance: nil)
+            let i = (512 * C.canvasSide + 512) * 4
+            return Array(pixels[i..<i + 3])
+        }
+        let linear = try center("extended-linear-srgb:1.00000,0.21404,0.00000,1.00000")
+        let srgb = try center("srgb:1.00000,0.50000,0.00000,1.00000")
+        #expect(zip(linear, srgb).allSatisfy { abs(Int($0) - Int($1)) <= 1 }, "linear \(linear) vs sRGB \(srgb)")
+        // and an sRGB color of the raw values renders differently
+        let raw = try center("srgb:1.00000,0.21404,0.00000,1.00000")
+        #expect(abs(Int(linear[1]) - Int(raw[1])) > 40, "linear \(linear) vs raw \(raw)")
+    }
+
+    @Test("A fill color it can't read is reported, background and layers")
+    func unreadableColors() throws {
+        let m = try C.parseModel([
+            "fill": ["automatic-gradient": "cmyk:0.10000,0.20000,0.30000,0.40000"],
+            "groups": [["layers": [
+                ["image-name": "a.svg", "fill": ["solid": "extended-srgb:1.00000,1.00000"]],
+                ["image-name": "b.svg", "fill-specializations": [
+                    ["value": ["linear-gradient": ["srgb:1.00000,1.00000,1.00000,1.00000", "srgb:x,0,0,1"]]],
+                    ["appearance": "dark", "value": ["solid": "extended-gray:1.00000,1.00000"]],
+                ]],
+            ]]],
+        ])
+        #expect(m.unreadableColors == [
+            "cmyk:0.10000,0.20000,0.30000,0.40000", "extended-srgb:1.00000,1.00000", "srgb:x,0,0,1",
+        ])
+    }
+
+    @Test("The compile warns about a background color it can't read")
+    func unreadableColorWarning() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("unreadable-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        let icon = root.appendingPathComponent("Bad.icon")
+        try fm.createDirectory(at: icon, withIntermediateDirectories: true)
+        try Data(#"{"fill":{"automatic-gradient":"cmyk:0.1,0.2,0.3,0.4"},"groups":[]}"#.utf8)
+            .write(to: icon.appendingPathComponent("icon.json"))
+        let catalog = root.appendingPathComponent("Empty.xcassets")
+        try fm.createDirectory(at: catalog, withIntermediateDirectories: true)
+        try Data(#"{"info":{"author":"xcode","version":1}}"#.utf8).write(to: catalog.appendingPathComponent("Contents.json"))
+        let result = try await XCAssetCompiler(deploymentTarget: "17.0").compile(
+            catalog: catalog, appIconName: "Bad",
+            iconComposer: .init(name: "Bad", directory: icon, idioms: ["iphone"]))
+        #expect(result.warnings == [CompileWarning(
+            path: "Bad.icon", message: "icon.json: can't read the color \"cmyk:0.1,0.2,0.3,0.4\"; its fill is left out")])
     }
 
     /// Fixtures/IconFill/ExtendedSRGB.icon: Icon Composer's default color
@@ -176,6 +230,7 @@ struct IconComposerFillTests {
         let fixtures = Bundle.module.url(forResource: "IconFill", withExtension: nil, subdirectory: "Fixtures")!
         let result = try C.compile(input: .init(
             name: "AppIcon", directory: fixtures.appendingPathComponent("ExtendedSRGB.icon"), idioms: ["iphone"]))
+        #expect(result.warnings.isEmpty)
         var gradients: [UInt16: (name: String, stops: [String])] = [:]
         var colors: [String: ColorBody] = [:]
         var light: IconImageStackBody?
@@ -200,14 +255,15 @@ struct IconComposerFillTests {
         #expect(stop.components == [0, 0.478, 1, 1].map { Double(Float($0)) })
         #expect(colors.values.contains { $0.colorSpaceID == 4 && $0.components == [1, 1, 1, 1] })
 
-        // The 120 px home-screen icon: blue where the background shows (left
-        // edge, middle row; the circle covers the center), not white or gray.
+        // The 120 px home-screen icon: the fill's blue where the background
+        // shows (left edge, middle row; the circle covers the center).
         let png = try #require(result.appIconBundle.looseFiles.first { $0.name == "AppIcon60x60@2x.png" })
         let image = try C.decodePNG(png.data)
         #expect(image.width == 120)
         let edge = image.pixels[60 * image.width + 10]
         #expect(edge.a == 255)
-        #expect(edge.b > 200 && edge.r < 100 && Int(edge.b) - Int(edge.g) > 40,
-                "background pixel \(edge.r),\(edge.g),\(edge.b) is not blue")
+        // 0, 0.478, 1 in extended sRGB is 0,122,255 (read as linear, the green comes out far higher)
+        #expect(abs(Int(edge.r) - 0) <= 3 && abs(Int(edge.g) - 122) <= 3 && abs(Int(edge.b) - 255) <= 3,
+                "background pixel \(edge.r),\(edge.g),\(edge.b) is not 0,122,255")
     }
 }

@@ -16,16 +16,24 @@ enum COLRColorSpace: UInt8 {
     /// back to the declared display gamut (sRGB / display-P3), matching
     /// actool's treatment of plain sRGB entries.
     init(colorSpace: String?, gamut: Gamut) {
-        switch colorSpace {
+        self = colorSpace.flatMap(Self.init(name:)) ?? (gamut == .displayP3 ? .displayP3 : .srgb)
+    }
+
+    /// The space a `color-space` name stands for; nil for a name it isn't.
+    init?(name: String) {
+        switch name {
         case "srgb": self = .srgb
         case "gray-gamma-22": self = .grayGamma22
         case "display-p3": self = .displayP3
         case "extended-srgb": self = .extendedSrgb
         case "extended-linear-srgb": self = .extendedLinearSrgb
         case "extended-gray": self = .extendedGray
-        default: self = gamut == .displayP3 ? .displayP3 : .srgb
+        default: return nil
         }
     }
+
+    /// A gray space: white and alpha, no red, green and blue.
+    var isGray: Bool { self == .grayGamma22 || self == .extendedGray }
 }
 
 enum ColorRenderer {

@@ -48,14 +48,14 @@ enum GlassRender {
     /// An Icon Composer color as P3 gamma components + alpha.
     static func p3(_ color: IconComposerCompiler.IconColor) -> (Float, Float, Float, Float) {
         let c = color.components.map(Float.init)
-        switch color.colorSpaceID {
-        case 2, 6: return (c[0], c[0], c[0], c.count > 1 ? c[1] : 1)
-        case 3: return (c[0], c[1], c[2], c[3])
-        case 5:
-            // extended linear sRGB: encode, then convert as sRGB
+        switch COLRColorSpace(rawValue: color.colorSpaceID) {
+        case .grayGamma22, .extendedGray: return (c[0], c[0], c[0], c.count > 1 ? c[1] : 1)
+        case .displayP3: return (c[0], c[1], c[2], c[3])
+        case .extendedLinearSrgb:
+            // linear: encode with the sRGB curve, then convert as sRGB
             let p = convert((toGamma(c[0]), toGamma(c[1]), toGamma(c[2])), srgbToP3)
             return (p.0, p.1, p.2, c[3])
-        default: // 1 sRGB, 4 extended sRGB (same curve, mirrored below 0)
+        case .srgb, .extendedSrgb, nil: // the same curve, mirrored below 0 for extended values
             let p = convert((c[0], c[1], c[2]), srgbToP3)
             return (p.0, p.1, p.2, c[3])
         }

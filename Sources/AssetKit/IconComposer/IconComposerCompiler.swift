@@ -35,14 +35,15 @@ public enum IconComposerCompiler {
     struct Result: Sendable {
         var renditions: [Rendition]
         var appIconBundle: AppIconBundle
+        /// What the icon holds that the compile left out (a fill color it can't read).
+        var warnings: [CompileWarning] = []
     }
 
     // MARK: - icon.json model
 
     /// An Icon Composer color: COLR color-space code + components.
     struct IconColor: Hashable {
-        /// 1 sRGB, 2 gray gamma 22, 3 Display P3, 4 extended sRGB,
-        /// 5 extended linear sRGB, 6 extended gray.
+        /// A COLRColorSpace raw value.
         var colorSpaceID: UInt8
         var components: [Double]
     }
@@ -87,6 +88,18 @@ public enum IconComposerCompiler {
     struct IconModel {
         var fills: [[String: Any]]       // top-level fill-specializations
         var groups: [Group]
+
+        /// The fill colors, background and layers, that parseColor can't
+        /// read: their fills are left out (a background takes the system one).
+        var unreadableColors: [String] {
+            let all = fills + groups.flatMap { $0.layers.flatMap(\.fills) }
+            return all.flatMap { entry -> [String] in
+                guard let value = entry["value"] as? [String: Any] else { return [] }
+                let colors = [value["solid"], value["automatic-gradient"]].compactMap { $0 as? String }
+                    + (value["linear-gradient"] as? [String] ?? [])
+                return colors.filter { IconComposerCompiler.parseColor($0) == nil }
+            }
+        }
     }
 
     enum IconComposerError: Error, CustomStringConvertible {
@@ -186,24 +199,15 @@ public enum IconComposerCompiler {
             .compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
             .map { ($0 * 1000).rounded() / 1000 }
         guard values.count == fields.count else { return nil }
-        let rgb: UInt8? = switch parts[0] {
-        case "srgb": 1
-        case "display-p3": 3
-        case "extended-srgb": 4
-        case "extended-linear-srgb": 5
-        default: nil
+        // Icon Composer's plain "gray" is gray gamma 2.2
+        let name = String(parts[0])
+        guard let space = name == "gray" ? .grayGamma22 : COLRColorSpace(name: name) else { return nil }
+        if space.isGray {
+            guard values.count == 2 || values.count == 4 else { return nil }
+            return IconColor(colorSpaceID: space.rawValue, components: [values[0], values[values.count - 1]])
         }
-        if let rgb {
-            guard values.count == 4 else { return nil }
-            return IconColor(colorSpaceID: rgb, components: values)
-        }
-        let gray: UInt8? = switch parts[0] {
-        case "gray", "gray-gamma-22": 2
-        case "extended-gray": 6
-        default: nil
-        }
-        guard let gray, values.count == 2 || values.count == 4 else { return nil }
-        return IconColor(colorSpaceID: gray, components: [values[0], values[values.count - 1]])
+        guard values.count == 4 else { return nil }
+        return IconColor(colorSpaceID: space.rawValue, components: values)
     }
 
     /// Preset fills, decoded from the oracle's Named Gradient + Color
@@ -383,6 +387,11 @@ public enum IconComposerCompiler {
             throw IconComposerError.corruptJSON
         }
         let model = try parseModel(json)
+        let warnings = model.unreadableColors.map {
+            CompileWarning(
+                path: input.directory.lastPathComponent,
+                message: "icon.json: can't read the color \"\($0)\"; its fill is left out")
+        }
         let assets = input.directory.appendingPathComponent("Assets")
 
         // Decode every referenced layer image once.
@@ -634,10 +643,12 @@ public enum IconComposerCompiler {
         }
 
         if input.platform == "macosx" {
-            return try compileMacIcons(
+            var result = try compileMacIcons(
                 input: input, model: model, images: images,
                 otherRenditions: colorRenditions + gradientRenditions + imageRenditions
                     + groupRenditions + stackRenditions)
+            result.warnings = warnings
+            return result
         }
 
         // Order the rendition list by rendition-key bytes: the CARWriter
@@ -695,7 +706,7 @@ public enum IconComposerCompiler {
             infoPlistAdditions: additions,
             looseFiles: loose)
 
-        return Result(renditions: renditions, appIconBundle: bundle)
+        return Result(renditions: renditions, appIconBundle: bundle, warnings: warnings)
     }
 
     /// macOS: the flat icon images Finder and the Dock draw (actool 27.0
